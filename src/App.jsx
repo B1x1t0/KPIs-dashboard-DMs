@@ -1,669 +1,441 @@
-import React, { useState, useMemo } from 'react';
-import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
-import { Upload, Calendar, TrendingUp, TrendingDown, AlertCircle, Info, Menu, X } from 'lucide-react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
+import { Upload, Menu, X, Users, ChevronRight, Filter, ChevronDown } from 'lucide-react';
 import html2canvas from 'html2canvas';
 import { jsPDF } from 'jspdf';
 
-const KPIDashboard = () => {
-  const [csvData, setCsvData] = useState(null);
-  const [dateRange, setDateRange] = useState(60);
-  const [activeTab, setActiveTab] = useState('global');
-  const [rawData, setRawData] = useState([]);
-  const [allProjects, setAllProjects] = useState([]);
-  const [projectIssues, setProjectIssues] = useState({});
+// --- Status helpers ---
+
+const EMOJI_MAP = {
+  '🟢': { label: 'Good', color: 'bg-green-100 text-green-800', dot: 'bg-green-500', icon: '🟢' },
+  '🟡': { label: 'Attention', color: 'bg-yellow-100 text-yellow-800', dot: 'bg-yellow-500', icon: '🟡' },
+  '🔴': { label: 'Bad', color: 'bg-red-100 text-red-800', dot: 'bg-red-500', icon: '🔴' },
+  '😀': { label: 'Good', color: 'bg-green-100 text-green-800', dot: 'bg-green-500', icon: '😀' },
+  '😑': { label: 'Neutral', color: 'bg-yellow-100 text-yellow-800', dot: 'bg-yellow-500', icon: '😑' },
+  '😔': { label: 'Bad', color: 'bg-red-100 text-red-800', dot: 'bg-red-500', icon: '😔' },
+};
+
+const normalizeStatus = (raw) => {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (EMOJI_MAP[trimmed]) return EMOJI_MAP[trimmed];
+  const lower = trimmed.toLowerCase();
+  if (['green', 'good', 'ok'].includes(lower)) return EMOJI_MAP['🟢'];
+  if (['yellow', 'amber', 'attention', 'warning'].includes(lower)) return EMOJI_MAP['🟡'];
+  if (['red', 'bad', 'critical'].includes(lower)) return EMOJI_MAP['🔴'];
+  if (['happy', ':)', 'feliz'].includes(lower)) return EMOJI_MAP['😀'];
+  if (['neutral', ':|'].includes(lower)) return EMOJI_MAP['😑'];
+  if (['sad', ':(', 'triste'].includes(lower)) return EMOJI_MAP['😔'];
+  return null;
+};
+
+const STATUS_FIELDS = [
+  { key: 'Customer', label: 'Customer' },
+  { key: 'Delivery', label: 'Delivery' },
+  { key: 'Financial', label: 'Financial' },
+  { key: 'General Status', label: 'General Status' },
+  { key: 'Hiring', label: 'Hirings' },
+  { key: 'Team Health', label: 'Team Health' },
+];
+
+const StatusBadge = ({ raw, size = 'md' }) => {
+  const status = normalizeStatus(raw);
+  if (!status) return <span className="text-gray-400 text-sm">—</span>;
+  const sizeClass = size === 'lg' ? 'text-2xl' : size === 'sm' ? 'text-base' : 'text-xl';
+  return (
+    <span className={sizeClass} title={status.label} role="img" aria-label={status.label}>
+      {status.icon}
+    </span>
+  );
+};
+
+const StatusPill = ({ raw }) => {
+  const status = normalizeStatus(raw);
+  if (!status) return <span className="inline-block px-3 py-1 rounded-full text-xs font-semibold bg-gray-200 text-gray-600">N/A</span>;
+  return (
+    <span className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold ${status.color}`}>
+      <span className={`w-2 h-2 rounded-full ${status.dot}`} />
+      {status.label}
+    </span>
+  );
+};
+
+// --- Main component ---
+
+const DMDashboard = () => {
+  const [projects, setProjects] = useState(null);
+  const [activeTab, setActiveTab] = useState('summary');
+  const [allProjectNames, setAllProjectNames] = useState([]);
   const [isExporting, setIsExporting] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
-  const [expandedTrend, setExpandedTrend] = useState(null);
+  const [statusFilter, setStatusFilter] = useState('In development');
+  const [dmFilter, setDmFilter] = useState('all');
+  const [statusDropdownOpen, setStatusDropdownOpen] = useState(false);
+  const [dmDropdownOpen, setDmDropdownOpen] = useState(false);
 
-  const exportToPDF = async () => {
-    setIsExporting(true);
+  const statusDropdownRef = useRef(null);
+  const dmDropdownRef = useRef(null);
 
-    try {
-      const pdf = new jsPDF('p', 'mm', 'a4');
-      const pageWidth = pdf.internal.pageSize.getWidth();
-      const pageHeight = pdf.internal.pageSize.getHeight();
-      const margin = 10;
-
-      // Guardar tab actual
-      const currentTab = activeTab;
-      const tabsToExport = ['global', ...allProjects];
-
-      for (let i = 0; i < tabsToExport.length; i++) {
-        const tab = tabsToExport[i];
-        const tabName = tab === 'global' ? 'Global Summary' : tab;
-
-        // Cambiar a la tab
-        setActiveTab(tab);
-
-        // Esperar a que se renderice y los gráficos de Recharts terminen
-        await new Promise(resolve => setTimeout(resolve, 1500));
-
-        // Capturar el contenido
-        const element = document.getElementById('dashboard-content');
-        if (!element) continue;
-
-        const canvas = await html2canvas(element, {
-          scale: 1,
-          useCORS: true,
-          logging: false,
-          backgroundColor: '#f9fafb',
-          scrollY: -window.scrollY,
-          windowHeight: element.scrollHeight
-        });
-
-        const imgData = canvas.toDataURL('image/jpeg', 0.85);
-        const imgWidth = pageWidth - 2 * margin;
-        const imgHeight = (canvas.height * imgWidth) / canvas.width;
-
-        // Cada tab empieza en nueva página (excepto la primera)
-        if (i > 0) {
-          pdf.addPage();
-        }
-
-        // Título del tab en la primera página
-        const titleHeight = 25;
-        pdf.setFontSize(16);
-        pdf.setTextColor(30, 30, 30);
-        pdf.text(tabName, margin, 20);
-
-        // Posicionar imagen debajo del título
-        const usableFirstPage = pageHeight - margin - titleHeight;
-        let position = titleHeight;
-
-        pdf.addImage(imgData, 'JPEG', margin, position, imgWidth, imgHeight);
-        let heightLeft = imgHeight - usableFirstPage;
-
-        // Páginas de continuación (sin título)
-        while (heightLeft > 0) {
-          const usablePage = pageHeight - 2 * margin;
-          position = -(imgHeight - heightLeft) + margin;
-          pdf.addPage();
-          pdf.addImage(imgData, 'JPEG', margin, position, imgWidth, imgHeight);
-          heightLeft -= usablePage;
-        }
+  // Close dropdowns on outside click
+  useEffect(() => {
+    const handleClickOutside = (e) => {
+      if (statusDropdownRef.current && !statusDropdownRef.current.contains(e.target)) {
+        setStatusDropdownOpen(false);
       }
+      if (dmDropdownRef.current && !dmDropdownRef.current.contains(e.target)) {
+        setDmDropdownOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, []);
 
-      // Restaurar tab original
-      setActiveTab(currentTab);
+  // --- Derived filter values ---
 
-      // Descargar PDF
-      pdf.save(`KPI-Dashboard-${new Date().toISOString().split('T')[0]}.pdf`);
+  const statusValues = useMemo(() => {
+    if (!projects) return [];
+    const set = new Set();
+    allProjectNames.forEach(name => {
+      const val = (projects[name]['Status'] || '').trim();
+      if (val) set.add(val);
+    });
+    return Array.from(set).sort();
+  }, [projects, allProjectNames]);
 
-    } catch (error) {
-      console.error('Error al exportar PDF:', error);
-      alert('Error al generar el PDF: ' + error.message);
-    } finally {
-      setIsExporting(false);
+  const dmValues = useMemo(() => {
+    if (!projects) return [];
+    const set = new Set();
+    allProjectNames.forEach(name => {
+      const val = (projects[name]['Delivery Manager'] || '').trim();
+      if (val) set.add(val);
+    });
+    return Array.from(set).sort();
+  }, [projects, allProjectNames]);
+
+  // Projects filtered by header status filter (used for tabs)
+  const filteredProjectNames = useMemo(() => {
+    if (!projects) return [];
+    if (statusFilter === 'all') return allProjectNames;
+    return allProjectNames.filter(name => {
+      const val = (projects[name]['Status'] || '').trim();
+      return val.toLowerCase() === statusFilter.toLowerCase();
+    });
+  }, [projects, allProjectNames, statusFilter]);
+
+  // Projects filtered for Summary (status + DM)
+  const summaryProjectNames = useMemo(() => {
+    let filtered = filteredProjectNames;
+    if (dmFilter !== 'all') {
+      filtered = filtered.filter(name => {
+        const val = (projects[name]['Delivery Manager'] || '').trim();
+        return val.toLowerCase().includes(dmFilter.toLowerCase());
+      });
     }
-  };
+    return filtered;
+  }, [projects, filteredProjectNames, dmFilter]);
+
+  // --- CSV parsing (handles multiline quoted fields) ---
 
   const parseCSV = (text) => {
-    const lines = text.split('\n').filter(line => line.trim());
-    if (lines.length < 2) return [];
-    
-    const parseCSVLine = (line) => {
+    // Remove BOM
+    const clean = text.replace(/^\uFEFF/, '');
+    const rows = [];
+    let current = '';
+    let inQuotes = false;
+
+    for (let i = 0; i < clean.length; i++) {
+      const ch = clean[i];
+      if (ch === '"') {
+        inQuotes = !inQuotes;
+        current += ch;
+      } else if (ch === '\n' && !inQuotes) {
+        rows.push(current);
+        current = '';
+      } else {
+        current += ch;
+      }
+    }
+    if (current.trim()) rows.push(current);
+
+    if (rows.length < 2) return [];
+
+    const parseLine = (line) => {
       const result = [];
-      let current = '';
-      let inQuotes = false;
-      
+      let field = '';
+      let q = false;
       for (let i = 0; i < line.length; i++) {
-        const char = line[i];
-        if (char === '"') {
-          inQuotes = !inQuotes;
-        } else if (char === ',' && !inQuotes) {
-          result.push(current.trim());
-          current = '';
+        const c = line[i];
+        if (c === '"') {
+          q = !q;
+        } else if (c === ',' && !q) {
+          result.push(field);
+          field = '';
         } else {
-          current += char;
+          field += c;
         }
       }
-      result.push(current.trim());
-      return result;
+      result.push(field);
+      return result.map(f => f.trim());
     };
-    
-    const headers = parseCSVLine(lines[0]).map(h => h.replace(/"/g, ''));
+
+    const headers = parseLine(rows[0]);
     const data = [];
-    
-    for (let i = 1; i < lines.length; i++) {
-      const values = parseCSVLine(lines[i]);
+    for (let i = 1; i < rows.length; i++) {
+      if (!rows[i].trim()) continue;
+      const values = parseLine(rows[i]);
       const row = {};
-      headers.forEach((header, index) => {
-        row[header] = values[index] ? values[index].replace(/"/g, '') : '';
+      headers.forEach((h, idx) => {
+        row[h] = values[idx] ?? '';
       });
-      row._lineNumber = i + 1;
       data.push(row);
     }
-    
     return data;
   };
 
   const handleFileUpload = (e) => {
     const file = e.target.files[0];
     if (!file) return;
-    
     const reader = new FileReader();
     reader.onload = (event) => {
-      const text = event.target.result;
-      const parsed = parseCSV(text);
-      setRawData(parsed);
-      processData(parsed, dateRange);
+      const parsed = parseCSV(event.target.result);
+      const map = {};
+      const names = [];
+      parsed.forEach(row => {
+        const name = (row['Project Name'] || '').trim();
+        if (!name) return;
+        if (!map[name]) {
+          map[name] = row;
+          names.push(name);
+        }
+      });
+      setProjects(map);
+      setAllProjectNames(names);
+      setActiveTab('summary');
     };
     reader.readAsText(file);
   };
 
-  const parseDateRange = (dateStr) => {
-    if (!dateStr) return null;
-    
-    let startStr = dateStr.trim();
-    if (startStr.includes('→')) {
-      startStr = startStr.split('→')[0].trim();
-    }
-    
-    let date = null;
-    
-    if (startStr.includes('/')) {
-      const parts = startStr.split('/');
-      if (parts.length === 3) {
-        let day = parseInt(parts[0]);
-        let month = parseInt(parts[1]);
-        let year = parseInt(parts[2]);
-        
-        if (year < 100) {
-          year = year <= 50 ? 2000 + year : 1900 + year;
-        }
-        
-        if (day >= 1 && day <= 31 && month >= 1 && month <= 12 && year >= 2000) {
-          date = new Date(year, month - 1, day);
+  // --- PDF export ---
+
+  const exportToPDF = async () => {
+    setIsExporting(true);
+    try {
+      const pdf = new jsPDF('p', 'mm', 'a4');
+      const pageWidth = pdf.internal.pageSize.getWidth();
+      const pageHeight = pdf.internal.pageSize.getHeight();
+      const margin = 10;
+      const currentTab = activeTab;
+      const tabs = ['summary', ...filteredProjectNames];
+
+      for (let i = 0; i < tabs.length; i++) {
+        const tab = tabs[i];
+        setActiveTab(tab);
+        await new Promise(r => setTimeout(r, 500));
+
+        const el = document.getElementById('dashboard-content');
+        if (!el) continue;
+
+        const canvas = await html2canvas(el, {
+          scale: 1.5, useCORS: true, logging: false,
+          backgroundColor: '#f9fafb', scrollY: -window.scrollY, windowHeight: el.scrollHeight,
+        });
+
+        const imgData = canvas.toDataURL('image/jpeg', 0.9);
+        const imgW = pageWidth - 2 * margin;
+        const imgH = (canvas.height * imgW) / canvas.width;
+
+        if (i > 0) pdf.addPage();
+
+        pdf.setFontSize(14);
+        pdf.setTextColor(30, 30, 30);
+        pdf.text(tab === 'summary' ? 'Summary' : tab, margin, 18);
+
+        const titleH = 22;
+        pdf.addImage(imgData, 'JPEG', margin, titleH, imgW, imgH);
+        let left = imgH - (pageHeight - margin - titleH);
+        while (left > 0) {
+          const usable = pageHeight - 2 * margin;
+          pdf.addPage();
+          pdf.addImage(imgData, 'JPEG', margin, -(imgH - left) + margin, imgW, imgH);
+          left -= usable;
         }
       }
-    }
-    
-    if (date && !isNaN(date.getTime())) {
-      return date;
-    }
-    
-    return null;
-  };
 
-  const processData = (data, days) => {
-    const actualToday = new Date();
-    actualToday.setHours(23, 59, 59, 999);
-    
-    const oneYearAgo = new Date(actualToday);
-    oneYearAgo.setFullYear(oneYearAgo.getFullYear() - 1);
-    oneYearAgo.setHours(0, 0, 0, 0);
-    
-    const cutoffDate = new Date(actualToday);
-    cutoffDate.setDate(cutoffDate.getDate() - days);
-    cutoffDate.setHours(0, 0, 0, 0);
-
-    const uniqueProjects = [...new Set(data.map(row => row.Project).filter(p => p && p.trim() && isNaN(p)))];
-    setAllProjects(uniqueProjects);
-
-    const projectData = {};
-    const issues = {};
-
-    uniqueProjects.forEach(project => {
-      const projectRows = data.filter(row => row.Project === project);
-      
-      let validSprints = 0;
-      let outOfRangeSprints = 0;
-      let invalidDateSprints = 0;
-      let tooOldSprints = 0;
-      const errorLines = [];
-
-      projectRows.forEach(row => {
-        const lineNumber = row._lineNumber;
-        const dateStr = row['Sprint Start/End Date'];
-        
-        if (!dateStr) {
-          invalidDateSprints++;
-          errorLines.push({ line: lineNumber, reason: 'Fecha vacía', original: '(vacío)' });
-          return;
-        }
-
-        const sprintDate = parseDateRange(dateStr);
-        
-        if (!sprintDate || isNaN(sprintDate.getTime())) {
-          invalidDateSprints++;
-          errorLines.push({ line: lineNumber, reason: 'Formato inválido', original: dateStr });
-          return;
-        }
-
-        if (sprintDate < oneYearAgo) {
-          tooOldSprints++;
-          return;
-        }
-
-        if (sprintDate < cutoffDate) {
-          outOfRangeSprints++;
-          return;
-        }
-
-        if (sprintDate > actualToday) {
-          outOfRangeSprints++;
-          return;
-        }
-
-        validSprints++;
-        
-        if (!projectData[project]) {
-          projectData[project] = [];
-        }
-
-        const d = sprintDate.getDate().toString().padStart(2, '0');
-        const m = (sprintDate.getMonth() + 1).toString().padStart(2, '0');
-        const y = sprintDate.getFullYear();
-        const displayDate = `${d}/${m}/${y}`;
-
-        const parseValue = (value) => {
-          if (!value || value === '') return null;
-          let cleaned = value.toString().trim();
-          if (cleaned.includes('%')) {
-            cleaned = cleaned.replace('%', '').replace(',', '.');
-            const parsed = parseFloat(cleaned);
-            return isNaN(parsed) ? null : parsed;
-          }
-          cleaned = cleaned.replace(',', '.');
-          const parsed = parseFloat(cleaned);
-          return isNaN(parsed) ? null : parsed;
-        };
-
-        const sprintData = {
-          sprintStart: displayDate,
-          sprintDate: sprintDate,
-          codeSmells: parseValue(row['Code smells (sum)']),
-          criticalBugs: parseValue(row['Critical Bugs']),
-          openBugs: parseValue(row['Open Bugs']),
-          sprintPercent: parseValue(row['Sprint %']),
-          teamMood: parseValue(row['Team Mood']),
-          testCoverage: parseValue(row['Test Coverage']),
-        };
-
-        const metricsWithData = [
-          sprintData.codeSmells !== null,
-          sprintData.criticalBugs !== null,
-          sprintData.openBugs !== null,
-          sprintData.sprintPercent !== null && sprintData.sprintPercent !== 0,
-          sprintData.teamMood !== null,
-          sprintData.testCoverage !== null
-        ].filter(v => v === true).length;
-
-        sprintData.isIncomplete = metricsWithData < 4;
-        sprintData.metricsCount = metricsWithData;
-        
-        projectData[project].push(sprintData);
-      });
-
-      if (validSprints === 0) {
-        const reasons = [];
-        if (invalidDateSprints > 0) reasons.push(`${invalidDateSprints} fechas inválidas`);
-        if (tooOldSprints > 0) reasons.push(`${tooOldSprints} más antiguos de 1 año`);
-        if (outOfRangeSprints > 0) reasons.push(`${outOfRangeSprints} fuera del rango`);
-
-        issues[project] = {
-          hasData: false,
-          totalRows: projectRows.length,
-          validSprints: 0,
-          invalidDateSprints,
-          outOfRangeSprints,
-          tooOldSprints,
-          reasons,
-          errorLines
-        };
-      } else {
-        issues[project] = {
-          hasData: true,
-          validSprints,
-          invalidDateSprints,
-          outOfRangeSprints,
-          tooOldSprints
-        };
-      }
-    });
-
-    Object.keys(projectData).forEach(project => {
-      projectData[project].sort((a, b) => a.sprintDate - b.sprintDate);
-    });
-
-    setCsvData(projectData);
-    setProjectIssues(issues);
-    setActiveTab('global');
-  };
-
-  const handleDateRangeChange = (e) => {
-    const days = parseInt(e.target.value);
-    setDateRange(days);
-    if (rawData.length > 0) {
-      processData(rawData, days);
+      setActiveTab(currentTab);
+      pdf.save(`DM-Dashboard-${new Date().toISOString().split('T')[0]}.pdf`);
+    } catch (err) {
+      alert('Error exporting PDF: ' + err.message);
+    } finally {
+      setIsExporting(false);
     }
   };
 
-  const calculateStatus = (metric, oldValue, newValue) => {
-    if (oldValue === null || newValue === null) return { text: 'N/A', color: 'bg-gray-200 text-gray-700' };
-    const improving = ['codeSmells', 'criticalBugs', 'openBugs'].includes(metric) 
-      ? newValue < oldValue 
-      : newValue > oldValue;
-    if (newValue === oldValue) return { text: 'EQUAL', color: 'bg-yellow-100 text-yellow-800' };
-    return improving 
-      ? { text: 'GOOD ✓', color: 'bg-green-100 text-green-800' }
-      : { text: 'BAD ✗', color: 'bg-red-100 text-red-800' };
-  };
+  // --- Summary stats ---
 
-  const projectTrends = useMemo(() => {
-    if (!csvData) return null;
+  const summaryStats = useMemo(() => {
+    if (!projects) return null;
+    return STATUS_FIELDS.map(({ key, label }) => {
+      let good = 0, attention = 0, bad = 0, none = 0;
+      const goodProjects = [], attentionProjects = [], badProjects = [];
 
-    const trends = Object.keys(csvData).map(project => {
-      const sprints = csvData[project].filter(s => !s.isIncomplete);
-      if (sprints.length < 2) return null;
-
-      const last4 = sprints.slice(-4);
-      if (last4.length < 2) return null;
-
-      let improvements = 0;
-      let declines = 0;
-      const improvingMetrics = [];
-      const decliningMetrics = [];
-
-      const metrics = ['codeSmells', 'criticalBugs', 'openBugs', 'sprintPercent', 'teamMood', 'testCoverage'];
-      const metricNames = {
-        codeSmells: 'Code Smells', criticalBugs: 'Critical Bugs', openBugs: 'Open Bugs',
-        sprintPercent: 'Sprint %', teamMood: 'Team Mood', testCoverage: 'Test Coverage'
-      };
-      const metricInfo = {
-        codeSmells: { inverse: true },
-        criticalBugs: { inverse: true },
-        openBugs: { inverse: true },
-        sprintPercent: { inverse: false },
-        teamMood: { inverse: false },
-        testCoverage: { inverse: false }
-      };
-
-      metrics.forEach(metric => {
-        let metricImp = 0;
-        let metricDec = 0;
-        for (let i = 1; i < last4.length; i++) {
-          const prev = last4[i - 1][metric];
-          const curr = last4[i][metric];
-          if (prev === null || curr === null) continue;
-          const isImproving = metricInfo[metric].inverse ? curr < prev : curr > prev;
-          if (isImproving) { improvements++; metricImp++; }
-          else if (curr !== prev) { declines++; metricDec++; }
-        }
-        if (metricImp > 0) improvingMetrics.push(`${metricNames[metric]} (↑${metricImp})`);
-        if (metricDec > 0) decliningMetrics.push(`${metricNames[metric]} (↓${metricDec})`);
+      summaryProjectNames.forEach(name => {
+        const status = normalizeStatus(projects[name][key]);
+        if (!status) { none++; return; }
+        if (status.label === 'Good') { good++; goodProjects.push(name); }
+        else if (status.label === 'Bad') { bad++; badProjects.push(name); }
+        else { attention++; attentionProjects.push(name); }
       });
 
-      return { project, improvements, declines, score: improvements - declines, improvingMetrics, decliningMetrics };
-    }).filter(Boolean);
-
-    trends.sort((a, b) => b.score - a.score);
-    return { top5Best: trends.slice(0, 5), top5Worst: trends.slice(-5).reverse() };
-  }, [csvData]);
-
-  const globalSummary = useMemo(() => {
-    if (!csvData) return null;
-
-    const metrics = [
-      { key: 'codeSmells', name: 'Code Smells', inverse: true },
-      { key: 'criticalBugs', name: 'Critical Bugs', inverse: true },
-      { key: 'openBugs', name: 'Open Bugs', inverse: true },
-      { key: 'sprintPercent', name: 'Sprint %', inverse: false },
-      { key: 'teamMood', name: 'Team Mood', inverse: false },
-      { key: 'testCoverage', name: 'Test Coverage', inverse: false }
-    ];
-
-    return metrics.map(metric => {
-      let improving = 0;
-      let declining = 0;
-      let equal = 0;
-      let totalProjects = 0;
-      const improvingProjects = [];
-      const decliningProjects = [];
-      const equalProjects = [];
-
-      Object.keys(csvData).forEach(project => {
-        const sprints = csvData[project];
-        if (sprints.length < 2) return;
-
-        let firstValidSprint = null;
-        for (let i = 0; i < sprints.length; i++) {
-          if (!sprints[i].isIncomplete) {
-            firstValidSprint = sprints[i];
-            break;
-          }
-        }
-
-        let lastValidSprint = null;
-        for (let i = sprints.length - 1; i >= 0; i--) {
-          if (!sprints[i].isIncomplete) {
-            lastValidSprint = sprints[i];
-            break;
-          }
-        }
-
-        if (!firstValidSprint || !lastValidSprint || firstValidSprint === lastValidSprint) return;
-
-        const oldValue = firstValidSprint[metric.key];
-        const newValue = lastValidSprint[metric.key];
-        if (oldValue === null || newValue === null) return;
-        
-        totalProjects++;
-        if (newValue === oldValue) {
-          equal++;
-          equalProjects.push(project);
-        } else {
-          const isImproving = metric.inverse ? newValue < oldValue : newValue > oldValue;
-          if (isImproving) {
-            improving++;
-            improvingProjects.push(project);
-          } else {
-            declining++;
-            decliningProjects.push(project);
-          }
-        }
-      });
-
-      const overallStatus = (improving + equal) >= totalProjects / 2
-        ? { text: 'GOOD ✓', color: 'bg-green-100 text-green-800' }
-        : { text: 'BAD ✗', color: 'bg-red-100 text-red-800' };
-
-      return {
-        metric: metric.name,
-        improving: `${improving}/${totalProjects}`,
-        declining: `${declining}/${totalProjects}`,
-        equal: `${equal}/${totalProjects}`,
-        improvingProjects,
-        decliningProjects,
-        equalProjects,
-        status: totalProjects > 0 ? overallStatus : { text: 'N/A', color: 'bg-gray-200 text-gray-700' }
-      };
+      const total = summaryProjectNames.length;
+      return { label, good, attention, bad, none, total, goodProjects, attentionProjects, badProjects };
     });
-  }, [csvData]);
+  }, [projects, summaryProjectNames]);
 
-  const renderChart = (project, metricKey, metricName, color) => {
-    const sprints = csvData[project];
-    const data = sprints.map(s => ({ date: s.sprintStart, value: s[metricKey] })).filter(d => d.value !== null);
-    if (data.length === 0) return <div className="text-gray-400 text-center py-8">No hay datos</div>;
+  // --- Upload screen ---
 
+  if (!projects) {
     return (
-      <ResponsiveContainer width="100%" height={250}>
-        <LineChart data={data} margin={{ top: 20, right: 30, left: 0, bottom: 5 }}>
-          <CartesianGrid strokeDasharray="3 3" />
-          <XAxis dataKey="date" tick={{ fontSize: 11 }} />
-          <YAxis tick={{ fontSize: 11 }} />
-          <Tooltip />
-          <Line type="monotone" dataKey="value" stroke={color} strokeWidth={2.5} dot={{ r: 5 }} label={{ position: 'top', fontSize: 11 }} />
-        </LineChart>
-      </ResponsiveContainer>
-    );
-  };
-
-  const renderProjectDashboard = (project) => {
-    const info = projectIssues[project];
-    
-    if (!info || !info.hasData) {
-      return (
-        <div className="bg-yellow-50 border-l-4 border-yellow-400 p-6 flex">
-          <AlertCircle className="h-6 w-6 text-yellow-600 mr-3 flex-shrink-0" />
-          <div>
-            <h3 className="text-lg font-semibold text-yellow-800 mb-3">No hay datos para {project}</h3>
-            {info && (
-              <div className="bg-white rounded p-4">
-                <ul className="text-sm">
-                  <li>Total: {info.totalRows}</li>
-                  <li>Válidos: {info.validSprints}</li>
-                  {info.reasons && info.reasons.map((r, i) => <li key={i}>{r}</li>)}
-                </ul>
+      <div className="min-h-screen bg-gradient-to-br from-indigo-50 to-purple-100">
+        <input type="file" id="csv-upload" className="hidden" accept=".csv" onChange={(e) => { handleFileUpload(e); setMenuOpen(false); }} />
+        <nav className="bg-white shadow-md sticky top-0 z-20">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+            <div className="flex items-center justify-between h-16">
+              <div className="flex items-center gap-2">
+                <Users className="h-6 w-6 text-indigo-600" />
+                <span className="text-xl font-bold text-gray-800">DM Dashboard</span>
               </div>
-            )}
-          </div>
-        </div>
-      );
-    }
-
-    const sprints = csvData[project];
-    if (!sprints || sprints.length === 0) return null;
-
-    const firstSprint = sprints[0];
-    const lastSprintInList = sprints[sprints.length - 1];
-    
-    let lastValidSprint = null;
-    for (let i = sprints.length - 1; i >= 0; i--) {
-      if (!sprints[i].isIncomplete) {
-        lastValidSprint = sprints[i];
-        break;
-      }
-    }
-
-    const getValidSprintForMetric = (metricKey) => {
-      for (let i = sprints.length - 1; i >= 0; i--) {
-        if (sprints[i][metricKey] !== null && sprints[i][metricKey] !== undefined) {
-          return sprints[i];
-        }
-      }
-      return null;
-    };
-
-    const sprintForSummary = lastValidSprint || lastSprintInList;
-    const lastIsIncomplete = lastSprintInList.isIncomplete === true;
-
-    const metrics = [
-      { key: 'codeSmells', name: 'Code Smells', color: '#ef4444' },
-      { key: 'criticalBugs', name: 'Critical Bugs', color: '#991b1b' },
-      { key: 'openBugs', name: 'Open Bugs', color: '#f97316' },
-      { key: 'sprintPercent', name: 'Sprint %', color: '#22c55e' },
-      { key: 'teamMood', name: 'Team Mood', color: '#3b82f6' },
-      { key: 'testCoverage', name: 'Test Coverage', color: '#86efac' }
-    ];
-
-    return (
-      <div className="space-y-6">
-        {lastIsIncomplete && (
-          <div className="bg-orange-50 border-l-4 border-orange-400 p-4">
-            <AlertCircle className="inline h-5 w-5 text-orange-600 mr-2" />
-            <span className="text-sm text-orange-800">
-              <strong>⚠️ Datos incompletos:</strong> Sprint {lastSprintInList.sprintStart} tiene solo {lastSprintInList.metricsCount || 0}/6 métricas. 
-              {lastValidSprint && <> Usando {lastValidSprint.sprintStart} para análisis.</>}
-            </span>
-          </div>
-        )}
-
-        <div className="bg-white rounded-lg shadow p-6">
-          <h3 className="text-lg font-bold mb-4">Sprint Data</h3>
-          <div className="overflow-x-auto">
-            <table className="min-w-full text-sm">
-              <thead className="bg-gray-100">
-                <tr>
-                  <th className="px-4 py-2 text-left">Sprint</th>
-                  <th className="px-4 py-2 text-right">Code Smells</th>
-                  <th className="px-4 py-2 text-right">Critical Bugs</th>
-                  <th className="px-4 py-2 text-right">Open Bugs</th>
-                  <th className="px-4 py-2 text-right">Sprint %</th>
-                  <th className="px-4 py-2 text-right">Team Mood</th>
-                  <th className="px-4 py-2 text-right">Test Coverage</th>
-                </tr>
-              </thead>
-              <tbody>
-                {sprints.map((sprint, idx) => (
-                  <tr key={idx} className={sprint.isIncomplete ? 'bg-orange-50 border-b' : 'border-b'}>
-                    <td className="px-4 py-2">
-                      {sprint.sprintStart}
-                      {sprint.isIncomplete && (
-                        <span className="ml-2 text-xs text-orange-600 font-bold">⚠️ {sprint.metricsCount}/6</span>
-                      )}
-                    </td>
-                    <td className="px-4 py-2 text-right">{sprint.codeSmells ?? '-'}</td>
-                    <td className="px-4 py-2 text-right">{sprint.criticalBugs ?? '-'}</td>
-                    <td className="px-4 py-2 text-right">{sprint.openBugs ?? '-'}</td>
-                    <td className="px-4 py-2 text-right">{sprint.sprintPercent !== null ? sprint.sprintPercent.toFixed(1) : '-'}</td>
-                    <td className="px-4 py-2 text-right">{sprint.teamMood ?? '-'}</td>
-                    <td className="px-4 py-2 text-right">{sprint.testCoverage ?? '-'}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-          {metrics.map(metric => (
-            <div key={metric.key} className="bg-white rounded-lg shadow p-4">
-              <h4 className="font-semibold mb-3">{metric.name}</h4>
-              {renderChart(project, metric.key, metric.name, metric.color)}
+              <div className="hidden md:block">
+                <button onClick={() => document.getElementById('csv-upload').click()} className="px-4 py-2 bg-indigo-600 text-white rounded-lg text-sm font-medium hover:bg-indigo-700 transition flex items-center gap-2">
+                  <Upload className="h-4 w-4" /> Cargar CSV
+                </button>
+              </div>
+              <button className="md:hidden p-2 rounded-md text-gray-600 hover:bg-gray-100" onClick={() => setMenuOpen(!menuOpen)}>
+                {menuOpen ? <X className="h-6 w-6" /> : <Menu className="h-6 w-6" />}
+              </button>
             </div>
-          ))}
+          </div>
+          {menuOpen && (
+            <div className="md:hidden border-t bg-white px-4 py-3">
+              <button onClick={() => document.getElementById('csv-upload').click()} className="w-full px-4 py-2 bg-indigo-600 text-white rounded-lg text-sm font-medium hover:bg-indigo-700 transition flex items-center justify-center gap-2">
+                <Upload className="h-4 w-4" /> Cargar CSV
+              </button>
+            </div>
+          )}
+        </nav>
+        <div className="flex flex-col items-center justify-center px-4 py-24 sm:py-32 text-center">
+          <div className="max-w-2xl">
+            <h1 className="text-4xl sm:text-5xl font-extrabold text-gray-900 mb-4">DM Dashboard</h1>
+            <p className="text-lg sm:text-xl text-gray-600 mb-10">Delivery Managers — Project Status</p>
+            <button onClick={() => document.getElementById('csv-upload').click()} className="inline-flex items-center gap-3 px-8 py-4 bg-indigo-600 text-white rounded-xl text-lg font-semibold hover:bg-indigo-700 shadow-lg hover:shadow-xl transition-all">
+              <Upload className="h-6 w-6" /> Cargar CSV
+            </button>
+            <p className="mt-4 text-sm text-gray-500">Sube tu archivo CSV de proyectos DM</p>
+          </div>
         </div>
+      </div>
+    );
+  }
 
-        <div className="bg-white rounded-lg shadow p-6">
-          <h3 className="text-lg font-bold mb-4">Summary</h3>
+  // --- Dashboard ---
+
+  const renderSummary = () => (
+    <div className="space-y-6">
+      {/* DM filter */}
+      <div className="flex items-center gap-3">
+        <div className="relative" ref={dmDropdownRef}>
+          <button
+            onClick={() => setDmDropdownOpen(!dmDropdownOpen)}
+            className="inline-flex items-center gap-2 px-4 py-2 bg-white border border-gray-300 rounded-lg text-sm font-medium text-gray-700 hover:bg-gray-50 shadow-sm"
+          >
+            <Filter className="h-4 w-4 text-gray-500" />
+            DM: {dmFilter === 'all' ? 'All' : dmFilter}
+            <ChevronDown className="h-4 w-4 text-gray-400" />
+          </button>
+          {dmDropdownOpen && (
+            <div className="absolute z-20 mt-1 w-56 bg-white border border-gray-200 rounded-lg shadow-lg py-1 max-h-64 overflow-y-auto">
+              <button
+                onClick={() => { setDmFilter('all'); setDmDropdownOpen(false); }}
+                className={`w-full text-left px-4 py-2 text-sm hover:bg-indigo-50 ${dmFilter === 'all' ? 'bg-indigo-50 text-indigo-700 font-semibold' : 'text-gray-700'}`}
+              >
+                All DMs
+              </button>
+              {dmValues.map(dm => (
+                <button
+                  key={dm}
+                  onClick={() => { setDmFilter(dm); setDmDropdownOpen(false); }}
+                  className={`w-full text-left px-4 py-2 text-sm hover:bg-indigo-50 ${dmFilter === dm ? 'bg-indigo-50 text-indigo-700 font-semibold' : 'text-gray-700'}`}
+                >
+                  {dm}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+        <span className="text-sm text-gray-500">
+          {summaryProjectNames.length} project{summaryProjectNames.length !== 1 ? 's' : ''}
+        </span>
+      </div>
+
+      {/* Summary table */}
+      <div className="bg-white rounded-lg shadow p-6">
+        <h2 className="text-xl font-bold mb-4">Global Summary</h2>
+        <div className="overflow-x-auto">
           <table className="w-full text-sm">
-            <thead className="bg-blue-50">
+            <thead className="bg-gray-100">
               <tr>
-                <th className="px-4 py-2 text-left">METRIC</th>
-                <th className="px-4 py-2 text-right">Oldest ({firstSprint.sprintStart})</th>
-                <th className="px-4 py-2 text-right">Newest ({lastSprintInList.sprintStart})</th>
-                {lastIsIncomplete && lastValidSprint && (
-                  <th className="px-4 py-2 text-right text-blue-700">Newest with data ({lastValidSprint.sprintStart})</th>
-                )}
-                <th className="px-4 py-2 text-center">Status</th>
+                <th className="px-4 py-3 text-left">Metric</th>
+                <th className="px-4 py-3 text-center">🟢 Good</th>
+                <th className="px-4 py-3 text-center">🟡 Attention</th>
+                <th className="px-4 py-3 text-center">🔴 Bad</th>
+                <th className="px-4 py-3 text-center">Overall</th>
               </tr>
             </thead>
             <tbody>
-              {metrics.map(metric => {
-                const oldestValue = firstSprint[metric.key];
-                const newestRawValue = lastSprintInList[metric.key];
-                const newestValidValue = lastValidSprint ? lastValidSprint[metric.key] : null;
-                const compareValue = lastIsIncomplete && lastValidSprint ? newestValidValue : newestRawValue;
-                const status = calculateStatus(metric.key, oldestValue, compareValue);
-
+              {summaryStats.map((row, idx) => {
+                const overallColor = row.bad === 0 && row.attention === 0
+                  ? 'bg-green-100 text-green-800'
+                  : row.bad > row.good
+                    ? 'bg-red-100 text-red-800'
+                    : 'bg-yellow-100 text-yellow-800';
+                const overallText = row.bad === 0 && row.attention === 0
+                  ? 'ALL GOOD ✓'
+                  : row.bad > row.good
+                    ? 'NEEDS ATTENTION ✗'
+                    : 'MIXED';
                 return (
-                  <tr key={metric.key} className="border-b">
-                    <td className="px-4 py-2 font-medium">{metric.name}</td>
-                    <td className="px-4 py-2 text-right">
-                      {oldestValue !== null
-                        ? (metric.key === 'sprintPercent' ? oldestValue.toFixed(1) : oldestValue)
-                        : 'N/A'
-                      }
+                  <tr key={idx} className="border-b hover:bg-gray-50">
+                    <td className="px-4 py-3 font-medium">{row.label}</td>
+                    <td className="px-4 py-3 text-center group relative">
+                      <span className="font-semibold text-green-700">{row.good}</span>
+                      <span className="text-gray-400">/{row.total}</span>
+                      {row.goodProjects.length > 0 && (
+                        <div className="hidden group-hover:block absolute z-10 bg-gray-900 text-white text-xs rounded p-2 -mt-2 left-1/2 transform -translate-x-1/2 w-56 max-h-48 overflow-y-auto">
+                          <div className="font-semibold mb-1 text-green-400">Good:</div>
+                          {row.goodProjects.join(', ')}
+                        </div>
+                      )}
                     </td>
-                    <td className={`px-4 py-2 text-right ${lastIsIncomplete ? 'text-gray-400' : ''}`}>
-                      {newestRawValue !== null
-                        ? (metric.key === 'sprintPercent' ? newestRawValue.toFixed(1) : newestRawValue)
-                        : '-'
-                      }
+                    <td className="px-4 py-3 text-center group relative">
+                      <span className="font-semibold text-yellow-700">{row.attention}</span>
+                      <span className="text-gray-400">/{row.total}</span>
+                      {row.attentionProjects.length > 0 && (
+                        <div className="hidden group-hover:block absolute z-10 bg-gray-900 text-white text-xs rounded p-2 -mt-2 left-1/2 transform -translate-x-1/2 w-56 max-h-48 overflow-y-auto">
+                          <div className="font-semibold mb-1 text-yellow-400">Attention:</div>
+                          {row.attentionProjects.join(', ')}
+                        </div>
+                      )}
                     </td>
-                    {lastIsIncomplete && lastValidSprint && (
-                      <td className="px-4 py-2 text-right font-medium text-blue-700">
-                        {newestValidValue !== null
-                          ? (metric.key === 'sprintPercent' ? newestValidValue.toFixed(1) : newestValidValue)
-                          : 'N/A'
-                        }
-                      </td>
-                    )}
-                    <td className="px-4 py-2 text-center">
-                      <span className={`px-3 py-1 rounded-full text-xs font-semibold ${status.color}`}>
-                        {status.text}
-                      </span>
+                    <td className="px-4 py-3 text-center group relative">
+                      <span className="font-semibold text-red-700">{row.bad}</span>
+                      <span className="text-gray-400">/{row.total}</span>
+                      {row.badProjects.length > 0 && (
+                        <div className="hidden group-hover:block absolute z-10 bg-gray-900 text-white text-xs rounded p-2 -mt-2 left-1/2 transform -translate-x-1/2 w-56 max-h-48 overflow-y-auto">
+                          <div className="font-semibold mb-1 text-red-400">Bad:</div>
+                          {row.badProjects.join(', ')}
+                        </div>
+                      )}
+                    </td>
+                    <td className="px-4 py-3 text-center">
+                      <span className={`px-3 py-1 rounded-full text-xs font-semibold ${overallColor}`}>{overallText}</span>
                     </td>
                   </tr>
                 );
@@ -672,129 +444,225 @@ const KPIDashboard = () => {
           </table>
         </div>
       </div>
-    );
-  };
 
-  if (!csvData) {
-    return (
-      <div className="min-h-screen bg-gradient-to-br from-blue-50 to-indigo-100">
-        <input type="file" id="csv-upload" className="hidden" accept=".csv" onChange={(e) => { handleFileUpload(e); setMenuOpen(false); }} />
-
-        {/* Navbar */}
-        <nav className="bg-white shadow-md sticky top-0 z-20">
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-            <div className="flex items-center justify-between h-16">
-              <div className="flex items-center gap-2">
-                <TrendingUp className="h-6 w-6 text-blue-600" />
-                <span className="text-xl font-bold text-gray-800">KPIs Dashboard</span>
-              </div>
-              {/* Desktop: botón visible */}
-              <div className="hidden md:block">
-                <button
-                  onClick={() => document.getElementById('csv-upload').click()}
-                  className="px-4 py-2 bg-blue-600 text-white rounded-lg text-sm font-medium hover:bg-blue-700 transition flex items-center gap-2"
-                >
-                  <Upload className="h-4 w-4" />
-                  Cargar CSV
-                </button>
-              </div>
-              {/* Móvil: hamburguesa */}
-              <button
-                className="md:hidden p-2 rounded-md text-gray-600 hover:bg-gray-100"
-                onClick={() => setMenuOpen(!menuOpen)}
-              >
-                {menuOpen ? <X className="h-6 w-6" /> : <Menu className="h-6 w-6" />}
-              </button>
-            </div>
-          </div>
-          {/* Menú móvil desplegable */}
-          {menuOpen && (
-            <div className="md:hidden border-t bg-white">
-              <div className="px-4 py-3">
-                <button
-                  onClick={() => document.getElementById('csv-upload').click()}
-                  className="w-full px-4 py-2 bg-blue-600 text-white rounded-lg text-sm font-medium hover:bg-blue-700 transition flex items-center justify-center gap-2"
-                >
-                  <Upload className="h-4 w-4" />
-                  Cargar CSV
-                </button>
-              </div>
-            </div>
-          )}
-        </nav>
-
-        {/* Hero Section */}
-        <div className="flex flex-col items-center justify-center px-4 py-24 sm:py-32 text-center">
-          <div className="max-w-2xl">
-            <h1 className="text-4xl sm:text-5xl font-extrabold text-gray-900 mb-4">
-              KPIs Dashboard
-            </h1>
-            <p className="text-lg sm:text-xl text-gray-600 mb-10">
-              Automotive Projects
-            </p>
-            <button
-              onClick={() => document.getElementById('csv-upload').click()}
-              className="inline-flex items-center gap-3 px-8 py-4 bg-blue-600 text-white rounded-xl text-lg font-semibold hover:bg-blue-700 shadow-lg hover:shadow-xl transition-all"
-            >
-              <Upload className="h-6 w-6" />
-              Cargar CSV
-            </button>
-            <p className="mt-4 text-sm text-gray-500">Sube tu archivo CSV para visualizar los KPIs</p>
-          </div>
+      {/* All projects overview */}
+      <div className="bg-white rounded-lg shadow p-6">
+        <h2 className="text-xl font-bold mb-4">All Projects</h2>
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead className="bg-gray-100">
+              <tr>
+                <th className="px-3 py-2 text-left">Project</th>
+                <th className="px-3 py-2 text-left">Delivery Manager</th>
+                {STATUS_FIELDS.map(f => (
+                  <th key={f.key} className="px-3 py-2 text-center">{f.label}</th>
+                ))}
+                <th className="px-3 py-2 text-center">Open Positions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {summaryProjectNames.map((name) => {
+                const p = projects[name];
+                return (
+                  <tr key={name} className="border-b hover:bg-indigo-50 cursor-pointer" onClick={() => setActiveTab(name)}>
+                    <td className="px-3 py-2 font-medium text-indigo-700 flex items-center gap-1">
+                      {name} <ChevronRight className="h-3 w-3 text-gray-400" />
+                    </td>
+                    <td className="px-3 py-2 text-gray-700">{p['Delivery Manager'] || '—'}</td>
+                    {STATUS_FIELDS.map(f => (
+                      <td key={f.key} className="px-3 py-2 text-center">
+                        <StatusBadge raw={p[f.key]} size="sm" />
+                      </td>
+                    ))}
+                    <td className="px-3 py-2 text-center text-gray-700">{(p['OPEN POSITIONS'] || '').trim() || '—'}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
         </div>
       </div>
+
+      {/* Projects that need attention */}
+      {(() => {
+        const badProjects = summaryProjectNames.filter(name => {
+          const p = projects[name];
+          return STATUS_FIELDS.some(f => {
+            const s = normalizeStatus(p[f.key]);
+            return s && s.label === 'Bad';
+          });
+        });
+        if (badProjects.length === 0) return null;
+        return (
+          <div className="bg-white rounded-lg shadow p-6">
+            <h2 className="text-xl font-bold mb-4 text-red-700">⚠️ Projects Needing Attention</h2>
+            <div className="space-y-3">
+              {badProjects.map(name => {
+                const p = projects[name];
+                const badFields = STATUS_FIELDS.filter(f => {
+                  const s = normalizeStatus(p[f.key]);
+                  return s && s.label === 'Bad';
+                }).map(f => f.label);
+                return (
+                  <div key={name} className="flex items-center justify-between p-3 bg-red-50 rounded border border-red-200 cursor-pointer hover:bg-red-100 transition" onClick={() => setActiveTab(name)}>
+                    <div>
+                      <span className="font-semibold">{name}</span>
+                      <span className="text-gray-500 text-sm ml-2">— {p['Delivery Manager'] || 'No DM'}</span>
+                    </div>
+                    <div className="flex gap-2">
+                      {badFields.map(f => (
+                        <span key={f} className="px-2 py-0.5 bg-red-100 text-red-800 rounded-full text-xs font-semibold">{f}</span>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        );
+      })()}
+    </div>
+  );
+
+  const renderProject = (name) => {
+    const p = projects[name];
+    if (!p) return <div className="text-gray-500">Project not found</div>;
+
+    const comments = (p['Comments'] || '').trim();
+    const historicalComments = (p['Historical Comments'] || '').trim();
+    const openPositions = (p['OPEN POSITIONS'] || '').trim();
+
+    return (
+      <div className="space-y-6">
+        {/* Header card */}
+        <div className="bg-white rounded-lg shadow p-6">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+            <div>
+              <h2 className="text-2xl font-bold text-gray-900">{name}</h2>
+              <p className="text-gray-600 mt-1">
+                <span className="font-medium">Delivery Manager:</span> {p['Delivery Manager'] || '—'}
+              </p>
+              {p['Company'] && <p className="text-gray-500 text-sm mt-1">Company: {p['Company']}</p>}
+              {p['Stakeholder'] && <p className="text-gray-500 text-sm">Stakeholder: {p['Stakeholder']}</p>}
+            </div>
+          </div>
+        </div>
+
+        {/* Status grid */}
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4">
+          {STATUS_FIELDS.map(({ key, label }) => {
+            const status = normalizeStatus(p[key]);
+            const bgColor = !status ? 'bg-white' : status.label === 'Good' ? 'bg-green-50 border-green-200' : status.label === 'Bad' ? 'bg-red-50 border-red-200' : 'bg-yellow-50 border-yellow-200';
+            return (
+              <div key={key} className={`rounded-lg shadow border p-4 text-center ${bgColor}`}>
+                <div className="text-xs font-semibold text-gray-500 uppercase tracking-wide mb-2">{label}</div>
+                <StatusBadge raw={p[key]} size="lg" />
+                <div className="mt-2"><StatusPill raw={p[key]} /></div>
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Open positions */}
+        {openPositions && openPositions !== '0' && (
+          <div className="bg-blue-50 border border-blue-200 rounded-lg shadow p-5">
+            <h3 className="text-lg font-bold text-blue-800 mb-2">📋 Open Positions</h3>
+            <p className="text-blue-900 text-lg font-semibold">{openPositions}</p>
+            {p['Recruitment status'] && (
+              <p className="text-blue-700 text-sm mt-2">Recruitment status: {p['Recruitment status']}</p>
+            )}
+          </div>
+        )}
+
+        {/* Latest comments */}
+        {comments && (
+          <div className="bg-white rounded-lg shadow p-6">
+            <h3 className="text-lg font-bold mb-3">📝 Latest Comments</h3>
+            <div className="prose prose-sm max-w-none text-gray-700 whitespace-pre-wrap leading-relaxed">
+              {comments}
+            </div>
+          </div>
+        )}
+
+        {/* Historical comments */}
+        {historicalComments && (
+          <div className="bg-white rounded-lg shadow p-6">
+            <h3 className="text-lg font-bold mb-3">📜 Historical Comments</h3>
+            <div className="max-h-96 overflow-y-auto">
+              <div className="prose prose-sm max-w-none text-gray-600 whitespace-pre-wrap leading-relaxed text-xs">
+                {historicalComments}
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
     );
-  }
+  };
 
   return (
     <div className="min-h-screen bg-gray-50">
       <div className="bg-white shadow border-b sticky top-0 z-10">
         <div className="max-w-7xl mx-auto px-4 py-4">
           <div className="flex items-center justify-between mb-4">
-            <h1 className="text-2xl font-bold">KPI Dashboard</h1>
-            <div className="flex items-center gap-4">
-              <div className="flex items-center gap-2">
-                <Calendar className="h-5 w-5 text-gray-500" />
-                <select value={dateRange} onChange={handleDateRangeChange} className="border rounded px-3 py-1 text-sm">
-                  <option value={60}>2 meses</option>
-                  <option value={120}>4 meses</option>
-                  <option value={180}>6 meses</option>
-                  <option value={365}>12 meses</option>
-                </select>
-              </div>
-              <button
-                onClick={() => { setCsvData(null); setRawData([]); setAllProjects([]); setProjectIssues({}); setMenuOpen(false); }}
-                className="px-4 py-2 bg-blue-600 text-white rounded text-sm hover:bg-blue-700 flex items-center gap-2"
-              >
-                <Upload className="h-4 w-4" />
-                Cargar nuevo CSV
+            <h1 className="text-2xl font-bold flex items-center gap-2">
+              <Users className="h-6 w-6 text-indigo-600" /> DM Dashboard
+            </h1>
+            <div className="flex items-center gap-3">
+              <span className="text-sm text-gray-500 hidden sm:inline">{allProjectNames.length} projects</span>
+              <button onClick={() => { setProjects(null); setAllProjectNames([]); setMenuOpen(false); }} className="px-4 py-2 bg-indigo-600 text-white rounded text-sm hover:bg-indigo-700 flex items-center gap-2">
+                <Upload className="h-4 w-4" /> Cargar nuevo CSV
               </button>
-              <button 
-                onClick={exportToPDF}
-                disabled={isExporting}
-                className="px-4 py-2 bg-green-600 text-white rounded text-sm hover:bg-green-700 disabled:bg-gray-400 flex items-center gap-2"
-              >
-                {isExporting ? (
-                  <>Exportando...</>
-                ) : (
+              <button onClick={exportToPDF} disabled={isExporting} className="px-4 py-2 bg-green-600 text-white rounded text-sm hover:bg-green-700 disabled:bg-gray-400 flex items-center gap-2">
+                {isExporting ? 'Exportando...' : (
                   <>
-                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
-                    </svg>
-                    Exportar Reporte
+                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 10v6m0 0l-3-3m3 3l3-3m2 8H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" /></svg>
+                    Exportar PDF
                   </>
                 )}
               </button>
             </div>
           </div>
 
+          <div className="flex items-center gap-3 mb-2">
+            <div className="relative" ref={statusDropdownRef}>
+              <button
+                onClick={() => setStatusDropdownOpen(!statusDropdownOpen)}
+                className="inline-flex items-center gap-2 px-3 py-1.5 bg-indigo-50 border border-indigo-200 rounded-lg text-sm font-medium text-indigo-700 hover:bg-indigo-100"
+              >
+                <Filter className="h-3.5 w-3.5" />
+                Status: {statusFilter === 'all' ? 'All' : statusFilter}
+                <ChevronDown className="h-3.5 w-3.5" />
+              </button>
+              {statusDropdownOpen && (
+                <div className="absolute z-20 mt-1 w-52 bg-white border border-gray-200 rounded-lg shadow-lg py-1">
+                  <button
+                    onClick={() => { setStatusFilter('all'); setStatusDropdownOpen(false); setActiveTab('summary'); }}
+                    className={`w-full text-left px-4 py-2 text-sm hover:bg-indigo-50 ${statusFilter === 'all' ? 'bg-indigo-50 text-indigo-700 font-semibold' : 'text-gray-700'}`}
+                  >
+                    All Statuses
+                  </button>
+                  {statusValues.map(s => (
+                    <button
+                      key={s}
+                      onClick={() => { setStatusFilter(s); setStatusDropdownOpen(false); setActiveTab('summary'); }}
+                      className={`w-full text-left px-4 py-2 text-sm hover:bg-indigo-50 ${statusFilter === s ? 'bg-indigo-50 text-indigo-700 font-semibold' : 'text-gray-700'}`}
+                    >
+                      {s}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+            <span className="text-xs text-gray-400">{filteredProjectNames.length} projects</span>
+          </div>
+
           <div className="flex gap-2 overflow-x-auto pb-2">
-            <button onClick={() => setActiveTab('global')} className={`px-4 py-2 rounded-t text-sm font-medium ${activeTab === 'global' ? 'bg-blue-500 text-white' : 'bg-gray-100'}`}>
-              Global
+            <button onClick={() => setActiveTab('summary')} className={`px-4 py-2 rounded-t text-sm font-medium whitespace-nowrap ${activeTab === 'summary' ? 'bg-indigo-500 text-white' : 'bg-gray-100 hover:bg-gray-200'}`}>
+              Summary
             </button>
-            {allProjects.map(project => (
-              <button key={project} onClick={() => setActiveTab(project)} className={`px-4 py-2 rounded-t text-sm font-medium ${activeTab === project ? 'bg-blue-500 text-white' : 'bg-gray-100'}`}>
-                {project}
+            {filteredProjectNames.map(name => (
+              <button key={name} onClick={() => setActiveTab(name)} className={`px-4 py-2 rounded-t text-sm font-medium whitespace-nowrap ${activeTab === name ? 'bg-indigo-500 text-white' : 'bg-gray-100 hover:bg-gray-200'}`}>
+                {name}
               </button>
             ))}
           </div>
@@ -802,156 +670,11 @@ const KPIDashboard = () => {
       </div>
 
       <div id="dashboard-content" className="max-w-7xl mx-auto px-4 py-6">
-        {activeTab === 'global' && globalSummary && projectTrends && (
-          <div className="space-y-6">
-            <div className="bg-white rounded-lg shadow p-6">
-              <h2 className="text-xl font-bold mb-4">Global Summary</h2>
-              <table className="w-full">
-                <thead className="bg-gray-100">
-                  <tr>
-                    <th className="px-4 py-3 text-left">METRIC</th>
-                    <th className="px-4 py-3 text-center">Improving</th>
-                    <th className="px-4 py-3 text-center">Equal</th>
-                    <th className="px-4 py-3 text-center">Declining</th>
-                    <th className="px-4 py-3 text-center">Status</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {globalSummary.map((row, idx) => (
-                    <tr key={idx} className="border-b">
-                      <td className="px-4 py-3 font-medium">{row.metric}</td>
-                      <td className="px-4 py-3 text-center group relative">
-                        <TrendingUp className="inline h-4 w-4 text-green-600 mr-1" />
-                        {row.improving}
-                        {row.improvingProjects.length > 0 && (
-                          <div className="hidden group-hover:block absolute z-10 bg-gray-900 text-white text-xs rounded p-2 -mt-2 left-1/2 transform -translate-x-1/2 w-48">
-                            <div className="font-semibold mb-1">Mejorando:</div>
-                            {row.improvingProjects.join(', ')}
-                          </div>
-                        )}
-                      </td>
-                      <td className="px-4 py-3 text-center group relative">
-                        <span className="text-gray-600">=</span> {row.equal}
-                        {row.equalProjects.length > 0 && (
-                          <div className="hidden group-hover:block absolute z-10 bg-gray-900 text-white text-xs rounded p-2 -mt-2 left-1/2 transform -translate-x-1/2 w-48">
-                            <div className="font-semibold mb-1">Sin cambios:</div>
-                            {row.equalProjects.join(', ')}
-                          </div>
-                        )}
-                      </td>
-                      <td className="px-4 py-3 text-center group relative">
-                        <TrendingDown className="inline h-4 w-4 text-red-600 mr-1" />
-                        {row.declining}
-                        {row.decliningProjects.length > 0 && (
-                          <div className="hidden group-hover:block absolute z-10 bg-gray-900 text-white text-xs rounded p-2 -mt-2 left-1/2 transform -translate-x-1/2 w-48">
-                            <div className="font-semibold mb-1">Empeorando:</div>
-                            {row.decliningProjects.join(', ')}
-                          </div>
-                        )}
-                      </td>
-                      <td className="px-4 py-3 text-center">
-                        <span className={`px-4 py-1 rounded-full text-sm font-semibold ${row.status.color}`}>
-                          {row.status.text}
-                        </span>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-              <div className="bg-white rounded-lg shadow p-6">
-                <h3 className="text-lg font-bold mb-4 text-green-700">🏆 Top 5 - Mejor Tendencia</h3>
-                <p className="text-sm text-gray-600 mb-3">Últimos 4 sprints</p>
-                <div className="space-y-2">
-                  {projectTrends.top5Best.map((item, idx) => {
-                    const key = `best-${item.project}`;
-                    const isOpen = expandedTrend === key;
-                    return (
-                      <div key={idx}>
-                        <div
-                          className="flex items-center justify-between p-3 bg-green-50 rounded border border-green-200 cursor-pointer hover:bg-green-100 transition"
-                          onClick={() => setExpandedTrend(isOpen ? null : key)}
-                        >
-                          <div className="flex items-center gap-2">
-                            <span className="font-bold text-green-700">#{idx + 1}</span>
-                            <span className="font-medium">{item.project}</span>
-                          </div>
-                          <div className="text-sm">
-                            <span className="text-green-600 font-semibold">↑ {item.improvements}</span>
-                            <span className="text-gray-400 mx-1">/</span>
-                            <span className="text-red-600">↓ {item.declines}</span>
-                          </div>
-                        </div>
-                        {isOpen && (
-                          <div className="ml-8 mt-1 mb-2 p-3 bg-white rounded border text-xs space-y-1">
-                            {item.improvingMetrics.length > 0 && (
-                              <div><span className="text-green-700 font-semibold">Mejorando:</span> {item.improvingMetrics.join(', ')}</div>
-                            )}
-                            {item.decliningMetrics.length > 0 && (
-                              <div><span className="text-red-700 font-semibold">Empeorando:</span> {item.decliningMetrics.join(', ')}</div>
-                            )}
-                            {item.improvingMetrics.length === 0 && item.decliningMetrics.length === 0 && (
-                              <div className="text-gray-500">Sin cambios en métricas</div>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className="bg-white rounded-lg shadow p-6">
-                <h3 className="text-lg font-bold mb-4 text-red-700">⚠️ Top 5 - Necesitan Atención</h3>
-                <p className="text-sm text-gray-600 mb-3">Últimos 4 sprints</p>
-                <div className="space-y-2">
-                  {projectTrends.top5Worst.map((item, idx) => {
-                    const key = `worst-${item.project}`;
-                    const isOpen = expandedTrend === key;
-                    return (
-                      <div key={idx}>
-                        <div
-                          className="flex items-center justify-between p-3 bg-red-50 rounded border border-red-200 cursor-pointer hover:bg-red-100 transition"
-                          onClick={() => setExpandedTrend(isOpen ? null : key)}
-                        >
-                          <div className="flex items-center gap-2">
-                            <span className="font-bold text-red-700">#{idx + 1}</span>
-                            <span className="font-medium">{item.project}</span>
-                          </div>
-                          <div className="text-sm">
-                            <span className="text-green-600">↑ {item.improvements}</span>
-                            <span className="text-gray-400 mx-1">/</span>
-                            <span className="text-red-600 font-semibold">↓ {item.declines}</span>
-                          </div>
-                        </div>
-                        {isOpen && (
-                          <div className="ml-8 mt-1 mb-2 p-3 bg-white rounded border text-xs space-y-1">
-                            {item.improvingMetrics.length > 0 && (
-                              <div><span className="text-green-700 font-semibold">Mejorando:</span> {item.improvingMetrics.join(', ')}</div>
-                            )}
-                            {item.decliningMetrics.length > 0 && (
-                              <div><span className="text-red-700 font-semibold">Empeorando:</span> {item.decliningMetrics.join(', ')}</div>
-                            )}
-                            {item.improvingMetrics.length === 0 && item.decliningMetrics.length === 0 && (
-                              <div className="text-gray-500">Sin cambios en métricas</div>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {activeTab !== 'global' && renderProjectDashboard(activeTab)}
+        {activeTab === 'summary' && summaryStats && renderSummary()}
+        {activeTab !== 'summary' && renderProject(activeTab)}
       </div>
     </div>
   );
 };
 
-export default KPIDashboard;
+export default DMDashboard;
